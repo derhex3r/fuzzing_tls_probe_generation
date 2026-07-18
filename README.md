@@ -38,7 +38,9 @@ databases/            response databases (see DATABASE_MANIFEST.md)
   unguidedexp_str3_run1..3.sqlite3     3 independent UnguidedExponential seeds, 50,000 probes each
   joined_str1_str3.sqlite3             canonical pool: all 8 seeds joined + deduplicated
                                         (380,070 distinct probes) - every headline number
-                                        in the paper is computed from this database
+                                        in the paper is computed from this database.
+                                        NOT shipped (328 MB, too large for GitHub); rebuild
+                                        it from the 8 seeds with `python3 join_databases.py`
 
 scripts/               run everything from inside this directory
   paths.py                       resolves every database path used below
@@ -60,9 +62,9 @@ scripts/               run everything from inside this directory
   gen_barchart_fig.py             Figure 4: per-brand cluster composition bar chart
   reproducibility_check.py        cross-run reproducibility of each response category
                                    (the 1.78M-observation reproducibility study)
-  join_databases.py               rebuilds joined_str1_str3.sqlite3 from the 8 seeds
-                                   (provenance / not needed unless you want to verify
-                                   the join step itself)
+  join_databases.py               rebuilds the canonical joined_str1_str3.sqlite3 pool
+                                   from the 8 seeds. RUN THIS FIRST: the 328 MB pool is
+                                   too large for GitHub and is not shipped in the repo
   probe_mutation_analysis/        Table 2 (structural mutation categories) and the
                                    violation-count-vs-discriminative-power correlation
   verification/                   independent spot-checks that re-derive sampled table
@@ -80,6 +82,12 @@ All commands are run from inside `scripts/`:
 
 ```bash
 cd scripts
+
+# 0. Rebuild the canonical pool joined_str1_str3.sqlite3 (380,070 probes). It is NOT
+#    shipped - 328 MB is too large for GitHub - so build it from the 8 committed seeds.
+#    Deterministic (dedup by stimulus bytes, first occurrence wins); ~1-2 minutes.
+python3 join_databases.py
+#   -> wrote ../databases/joined_str1_str3.sqlite3: 380070 probes, ... 323 servers
 
 # 1. THE canonical run: 155 clusters, 35-probe minimal set, Tables 6/8-11.
 python3 gen_tables.py
@@ -109,6 +117,37 @@ python3 gen_barchart_fig.py                    # Figure 4
 in the joined pool against 323 implementations, then greedily selects the minimal
 distinguishing set). Everything else completes in well under a minute, or seconds
 with the figure caches warm.
+
+## Rebuilding the joined database (`scripts/join_databases.py`)
+
+`databases/joined_str1_str3.sqlite3` — the canonical 380,070-probe pool that every
+headline number is computed from — is **not shipped** (328 MB is too large for GitHub).
+Rebuild it from the eight committed seed databases before running `gen_tables.py`:
+
+```bash
+cd scripts
+python3 join_databases.py
+#   nezhalike_str1_v1.sqlite3: 50000 stimuli -> running total 49999 unique
+#   ... (5 NezhaLike seeds, then 3 UnguidedExponential seeds) ...
+#   unguidedexp_str3_run3.sqlite3: 50000 stimuli -> running total 380070 unique
+#   wrote ../databases/joined_str1_str3.sqlite3: 380070 probes, 5478 distinct responses, 323 servers
+```
+
+The join keeps the 323 server implementations, concatenates every seed's probes, and
+**deduplicates by raw stimulus bytes (first occurrence wins)**. It is fully
+deterministic and reproduces the original pool content-for-content, so the
+155-cluster / 35-probe result is identical whether you use a shipped or a rebuilt pool.
+
+To join any other set of EDT response databases into one, pass an explicit output path
+followed by the inputs:
+
+```bash
+python3 join_databases.py OUT.sqlite3 IN1.sqlite3 IN2.sqlite3 ...
+```
+
+(`scripts/gen_barchart_version_axis.py` reuses this same `join()` to build the two
+per-strategy pools `joined_str1` and `joined_str3` on demand — nothing else
+reimplements the join logic.)
 
 ## Independent verification (`scripts/verification/`)
 
