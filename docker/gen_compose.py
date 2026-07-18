@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Generate a docker-compose.yml that brings up the exact TLS server containers
+used in the paper's experiments - a lightweight, standalone stand-in for the
+`software_doppelganger` runner.
+
+Each server image (published under the `ratelwork` namespace on Docker Hub) ships
+with a default `CMD ["bash"]`; it does NOT auto-start a TLS server. `doppelganger`
+supplies a brand-specific launch command at run time. This script reproduces those
+exact commands (verified against live containers and against each brand's
+`available_run_options.csv` in software_doppelganger) so the fleet can be started
+with a single `docker compose up`, no doppelganger checkout required.
+
+All servers listen on container port 4433. Host ports are assigned sequentially
+from --base-port (default 44300), so a 30-server run maps 44300..44329 -> 4433.
+
+Usage:
+    python3 gen_compose.py                         # 30-server set -> docker-compose.yml
+    python3 gen_compose.py -c servers_30.conf -o docker-compose.yml --base-port 44300
+    python3 gen_compose.py -c my_subset.conf -o compose.subset.yml
+
+A "server list" is a text file with one image reference per line
+(e.g. ratelwork/default_rsa_b_openssl_..._t_18.04:1.1.1m); blank lines and
+lines starting with '#' are ignored.
+"""
+import argparse
+import re
+import sys
+
+# Per-brand server launch command, run inside the container (working dir = image
+# default). {port} is always the internal container port, 4433. These mirror what
+# software_doppelganger emits from base_implementations/<brand>/available_run_options.csv.
+#
+#   - openssl : -WWW keeps a serving socket open; the HTTP mode is irrelevant to the
+#               malformed-ClientHello probes, and -WWW works across 0.9.x..1.1.x.
+#   - botan   : uses the PKCS#8 key (test_pks8_key_C1-A.pem), not the PKCS#1 key.
+#   - nss     : selfserv reads its own cert/key DB (my_certdb), not the PEM files.
+#   - mbedtls : ssl_server2 also wants the CA file.
+#   - matrixssl: binary is ./server, relative to the image working dir /home/apps/ssl.
+BRAND_COMMANDS = {
+    "openssl":  ["openssl", "s_server", "-cert", "/certs/test_cert_C1-A.pem",
+                 "-key", "/certs/test_key_C1-A.pem", "-WWW"],
+    "gnutls":   ["gnutls-serv", "--port={port}",
+                 "--x509certfile=/certs/test_cert_C1-A.pem",
+                 "--x509keyfile=/certs/test_key_C1-A.pem"],
+    "mbedtls":  ["ssl_server2", "crt_file=/certs/test_cert_C1-A.pem",
+                 "key_file=/certs/test_key_C1-A.pem",
+                 "ca_file=/certs/test_cert_CA0-A.pem"],
+    "nss":      ["selfserv", "-n", "127.0.0.1 - Trust Group A",
+                 "-p", "{port}", "-d", "/certs/my_certdb"],
+    "botan":    ["botan", "tls_server", "/certs/test_cert_C1-A.pem",
+                 "/certs/test_pks8_key_C1-A.pem", "--port={port}"],
+    "matrixssl": ["./server", "-P", "{port}", "-c", "/certs/test_cert_C1-A.pem",
+                  "-k", "/certs/test_key_C1-A.pem", "-a", "/certs/test_cert_CA0-A.pem"],
+}
+
+CONTAINER_PORT = 4433
+BRAND_RE = re.compile(r"_b_([a-z0-9]+)_c_")
+
+
+def brand_of(image):
+    m = BRAND_RE.search(image)
+    if not m:
+        raise ValueError(f"cannot determine brand from image name: {image}")
+    return m.group(1)
+
+
+def service_name(image, idx):
+    # e.g. ...b_openssl_..._18.04:1.1.1m -> openssl_1_1_1m (unique, compose-safe)
+    brand = brand_of(image)
+    tag = image.rsplit(":", 1)[-1]
+    safe_tag = re.sub(r"[^a-z0-9]+", "_", tag.lower()).strip("_")
+    return f"{brand}_{safe_tag}_{idx}"
+
+
+def yaml_cmd(tokens, port):
+    # Always double-quote every token so YAML keeps them as strings; an unquoted
+    # bare number (e.g. the 4433 in "-p 4433") or word like "no" would otherwise be
+    # coerced to a non-string type, which docker compose rejects for command entries.
+    out = []
+    for t in tokens:
+        t = t.replace("{port}", str(port))
+        out.append('"' + t.replace("\\", "\\\\").replace('"', '\\"') + '"')
+    return "[" + ", ".join(out) + "]"
+
+
+def read_servers(path):
+    images = []
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#"):
+                images.append(line)
+    return images
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-c", "--config", default="servers_30.conf",
+                    help="server list file (one image per line). Default: servers_30.conf")
+    ap.add_argument("-o", "--output", default="docker-compose.yml",
+                    help="output compose file. Default: docker-compose.yml")
+    ap.add_argument("--base-port", type=int, default=44300,
+                    help="first host port; server i maps base+i -> 4433. Default: 44300")
+    args = ap.parse_args()
+
+    images = read_servers(args.config)
+    if not images:
+        sys.exit(f"no images found in {args.config}")
+
+    lines = [
+        "# Auto-generated by gen_compose.py - do not edit by hand; edit the server",
+        f"# list ({args.config}) and regenerate. Brings up the paper's TLS server",
+        "# fleet; each container serves TLS on 4433, published to a unique host port.",
+        "#",
+        "#   docker compose up -d          # start all servers",
+        "#   docker compose ps             # host port <-> server mapping",
+        "#   docker compose down           # stop and remove them",
+        "services:",
+    ]
+    mapping = []
+    for i, image in enumerate(images):
+        brand = brand_of(image)
+        if brand not in BRAND_COMMANDS:
+            sys.exit(f"no launch command known for brand '{brand}' ({image})")
+        host_port = args.base_port + i
+        name = service_name(image, i)
+        mapping.append((host_port, image))
+        lines += [
+            f"  {name}:",
+            f"    image: {image}",
+            f'    ports: ["{host_port}:{CONTAINER_PORT}"]',
+            '    volumes: ["./certificates:/certs:ro"]',
+            f"    command: {yaml_cmd(BRAND_COMMANDS[brand], CONTAINER_PORT)}",
+            # limit the reverse-DNS lookup some old servers do on the connecting
+            # client, which can otherwise stall each connection ~20s (see README).
+            '    dns_opt: ["timeout:1", "attempts:1"]',
+            "    restart: unless-stopped",
+        ]
+
+    with open(args.output, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+    print(f"wrote {args.output}: {len(images)} servers, host ports "
+          f"{args.base_port}..{args.base_port + len(images) - 1} -> {CONTAINER_PORT}")
+    for host_port, image in mapping:
+        print(f"  {host_port} -> {image.split('/')[-1]}")
+
+
+if __name__ == "__main__":
+    main()

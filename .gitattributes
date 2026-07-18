@@ -1,0 +1,4 @@
+# Store the large SQLite response databases with Git LFS
+databases/*.sqlite3 filter=lfs diff=lfs merge=lfs -text
+# Figures (binary PNGs) — keep in LFS too for a clean repo
+results/figures/*.png filter=lfs diff=lfs merge=lfs -text

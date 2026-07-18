@@ -1,0 +1,11 @@
+#
+# numpy + matplotlib     : the standalone rerun/gen scripts
+# pandas joblib tqdm anytree : additionally required by the vendored analysis code
+#                              (scripts/analysis_tools/edt_instruments.py) that
+#                              generates the cluster curve and bar-chart figures.
+numpy
+matplotlib
+pandas
+joblib
+tqdm
+anytree

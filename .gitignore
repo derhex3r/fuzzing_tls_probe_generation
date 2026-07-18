@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+databases/joined_str1.sqlite3
+databases/joined_str3.sqlite3
